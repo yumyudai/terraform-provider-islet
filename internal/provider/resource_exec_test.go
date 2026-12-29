@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -368,6 +368,52 @@ resource "islet_exec" "noisy" {
 	})
 }
 
+func TestAccExecResourceRetryTimeoutPreservesLastFailure(t *testing.T) {
+	srv := testmock.NewServer(t)
+	seedSandbox(t, srv, "default", "exec-timeout-sb")
+
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+
+	var attempts atomic.Int32
+	srv.SetExecHandler(func(_ string, _ client.ExecRequest) (int, client.ExecResponse, error) {
+		if attempts.Add(1) == 1 {
+			return http.StatusOK, client.ExecResponse{
+				ExitCode: 1,
+				Stderr:   "not ready yet",
+			}, nil
+		}
+		// Hang past retry_timeout until cleanup releases the handler.
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+		return http.StatusOK, client.ExecResponse{ExitCode: 0}, nil
+	})
+
+	cfg := testProviderConfig(srv) + `
+resource "islet_exec" "slow" {
+  sandbox               = "exec-timeout-sb"
+  cmd                   = ["check"]
+  retry_until_exit_zero = true
+  retry_timeout         = "150ms"
+  retry_interval        = "10ms"
+}
+`
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories(t),
+		Steps: []resource.TestStep{
+			{
+				Config:      cfg,
+				ExpectError: regexp.MustCompile(`(?s)exit_code 1:\s+not ready yet`),
+			},
+		},
+	})
+}
+
 func TestAccExecResourceValidation(t *testing.T) {
 	srv := testmock.NewServer(t)
 
@@ -377,9 +423,6 @@ resource "islet_exec" "bad" {
   cmd     = []
 }
 `
-	if strings.TrimSpace(emptyCmdCfg) == "" {
-		t.Fatal("unexpected empty config")
-	}
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProviderFactories(t),

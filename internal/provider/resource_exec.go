@@ -421,6 +421,9 @@ func (r *execResource) execWithRetry(
 			if ctx.Err() != nil {
 				return nil, err
 			}
+			if ctx.Err() == nil && retryCtx.Err() != nil && (lastResp != nil || lastErr != nil) {
+				return nil, formatExecRetryTimeout(ctx, retryTimeout, lastResp, lastErr, sensitiveOutput, secrets...)
+			}
 			lastResp = nil
 			lastErr = err
 
@@ -438,6 +441,8 @@ func (r *execResource) execWithRetry(
 					continue
 				} else if ctx.Err() != nil {
 					return nil, wakeErr
+				} else if ctx.Err() == nil && retryCtx.Err() != nil && (lastResp != nil || lastErr != nil) {
+					return nil, formatExecRetryTimeout(ctx, retryTimeout, lastResp, lastErr, sensitiveOutput, secrets...)
 				} else if !isTransientExecError(wakeErr) && !errors.Is(wakeErr, context.DeadlineExceeded) {
 					return nil, wakeErr
 				} else {
