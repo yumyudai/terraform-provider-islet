@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/yumyudai/terraform-provider-islet/internal/client"
 )
@@ -34,9 +35,10 @@ const (
 )
 
 var (
-	_ resource.Resource                = &sandboxResource{}
-	_ resource.ResourceWithConfigure   = &sandboxResource{}
-	_ resource.ResourceWithImportState = &sandboxResource{}
+	_ resource.Resource                   = &sandboxResource{}
+	_ resource.ResourceWithConfigure      = &sandboxResource{}
+	_ resource.ResourceWithValidateConfig = &sandboxResource{}
+	_ resource.ResourceWithImportState    = &sandboxResource{}
 
 	sandboxWorkspaceObjectType = types.ObjectType{
 		AttrTypes: map[string]attr.Type{
@@ -261,9 +263,9 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"warm_idle_timeout_sec": schema.Int64Attribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Idle timeout in seconds before suspending a warm sandbox. Uses the server default when omitted. Changing this forces a new resource to be created.",
+				MarkdownDescription: "Idle timeout in seconds before suspending a warm sandbox (must be at least `1`). Omit to use the server default. Changing this forces a new resource to be created.",
 				Validators: []validator.Int64{
-					int64validator.AtLeast(0),
+					int64validator.AtLeast(1),
 				},
 				PlanModifiers: []planmodifier.Int64{
 					int64planmodifier.RequiresReplace(),
@@ -303,9 +305,9 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"bandwidth_up_mbps": schema.Int64Attribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Outbound bandwidth cap in Mbps (`0` to `500`). Uses the server default when omitted. Changing this forces a new resource to be created.",
+				MarkdownDescription: "Outbound bandwidth cap in Mbps (`1` to `500`). Omit to use the server default. Changing this forces a new resource to be created.",
 				Validators: []validator.Int64{
-					int64validator.Between(0, 500),
+					int64validator.Between(1, 500),
 				},
 				PlanModifiers: []planmodifier.Int64{
 					int64planmodifier.RequiresReplace(),
@@ -315,9 +317,9 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"bandwidth_down_mbps": schema.Int64Attribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Inbound bandwidth cap in Mbps (`0` to `500`). Uses the server default when omitted. Changing this forces a new resource to be created.",
+				MarkdownDescription: "Inbound bandwidth cap in Mbps (`1` to `500`). Omit to use the server default. Changing this forces a new resource to be created.",
 				Validators: []validator.Int64{
-					int64validator.Between(0, 500),
+					int64validator.Between(1, 500),
 				},
 				PlanModifiers: []planmodifier.Int64{
 					int64planmodifier.RequiresReplace(),
@@ -336,7 +338,7 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"container_scratch_mb": schema.Int64Attribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Scratch volume size in MiB (`0` to `102400`) when `nested_containers = true`. Uses the server default when omitted. Changing this forces a new resource to be created.",
+				MarkdownDescription: "Scratch volume size in MiB (`1` to `102400` when `nested_containers = true`; `0` is only valid when `nested_containers = false`). Omit to use the server default. Changing this forces a new resource to be created.",
 				Validators: []validator.Int64{
 					int64validator.Between(0, 102400),
 				},
@@ -485,6 +487,22 @@ func (r *sandboxResource) Configure(_ context.Context, req resource.ConfigureReq
 	r.data = configureProviderData(req.ProviderData, &resp.Diagnostics)
 }
 
+func (r *sandboxResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config sandboxResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !config.NestedContainers.IsNull() && !config.NestedContainers.IsUnknown() && config.NestedContainers.ValueBool() &&
+		!config.ContainerScratchMB.IsNull() && !config.ContainerScratchMB.IsUnknown() && config.ContainerScratchMB.ValueInt64() == 0 {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("container_scratch_mb"),
+			"Invalid container_scratch_mb",
+			"`container_scratch_mb` must be at least `1` when `nested_containers = true`; omit it to use the server default.",
+		)
+	}
+}
+
 func (r *sandboxResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan sandboxResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -509,11 +527,18 @@ func (r *sandboxResource) Create(ctx context.Context, req resource.CreateRequest
 	if plan.WaitForRunning.ValueBool() {
 		timeout, err := time.ParseDuration(plan.CreateTimeout.ValueString())
 		if err != nil {
+			persistPartialSandboxState(ctx, sb, &plan, &resp.State, &resp.Diagnostics)
 			resp.Diagnostics.AddAttributeError(path.Root("create_timeout"), "Invalid create_timeout", err.Error())
 			return
 		}
-		sb, err = r.waitForSandboxRunning(ctx, sb, timeout)
+		waited, err := r.waitForSandboxRunning(ctx, sb, timeout)
+		if waited != nil {
+			sb = waited
+		}
 		if err != nil {
+			if !isNotFound(err) {
+				persistPartialSandboxState(ctx, sb, &plan, &resp.State, &resp.Diagnostics)
+			}
 			scrubDiagnosticError(&resp.Diagnostics, "Error waiting for islet sandbox to reach running state", err, r.data.APIKey)
 			return
 		}
@@ -521,14 +546,24 @@ func (r *sandboxResource) Create(ctx context.Context, req resource.CreateRequest
 
 	if len(ports) > 0 {
 		if err := r.applyPortDiff(ctx, sb.Slug, nil, ports); err != nil {
+			if refreshed, getErr := r.data.Client.GetSandbox(ctx, sb.Slug); getErr == nil {
+				sb = refreshed
+			} else if isNotFound(getErr) {
+				sb = nil
+			}
+			persistPartialSandboxState(ctx, sb, &plan, &resp.State, &resp.Diagnostics)
 			scrubDiagnosticError(&resp.Diagnostics, "Error exposing islet sandbox ports", err, r.data.APIKey)
 			return
 		}
-		sb, err = r.data.Client.GetSandbox(ctx, sb.Slug)
+		refreshed, err := r.data.Client.GetSandbox(ctx, sb.Slug)
 		if err != nil {
+			if !isNotFound(err) {
+				persistPartialSandboxState(ctx, sb, &plan, &resp.State, &resp.Diagnostics)
+			}
 			scrubDiagnosticError(&resp.Diagnostics, "Error reading islet sandbox after exposing ports", err, r.data.APIKey)
 			return
 		}
+		sb = refreshed
 	}
 
 	state, stateDiags := sandboxModelFromAPI(ctx, *sb, &plan)
@@ -537,6 +572,17 @@ func (r *sandboxResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func persistPartialSandboxState(ctx context.Context, sb *client.Sandbox, plan *sandboxResourceModel, state *tfsdk.State, diags *diag.Diagnostics) {
+	if sb == nil {
+		return
+	}
+	partial, d := sandboxModelFromAPI(ctx, *sb, plan)
+	diags.Append(d...)
+	if !d.HasError() {
+		diags.Append(state.Set(ctx, &partial)...)
+	}
 }
 
 func (r *sandboxResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

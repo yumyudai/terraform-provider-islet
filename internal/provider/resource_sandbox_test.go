@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,7 +314,8 @@ resource "islet_sandbox" "cp" {
 
 func TestAccSandboxFailedCreate(t *testing.T) {
 	now := time.Now().UTC()
-	var getCount int
+	var getCount, deleteCount atomic.Int64
+	var deleted atomic.Bool
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -334,10 +336,14 @@ func TestAccSandboxFailedCreate(t *testing.T) {
 				UpdatedAt: now,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/broken-sb":
-			getCount++
+			if deleted.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(client.ErrorResponse{Code: "not_found", Message: "not found"})
+				return
+			}
 			status := "creating"
 			reason, msg := "", ""
-			if getCount >= 1 {
+			if getCount.Add(1) >= 1 {
 				status = "failed"
 				reason = "image_pull_failed"
 				msg = "manifest unknown for registry.invalid/nope:latest"
@@ -358,6 +364,10 @@ func TestAccSandboxFailedCreate(t *testing.T) {
 				CreatedAt:      now,
 				UpdatedAt:      now,
 			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sandboxes/broken-sb":
+			deleteCount.Add(1)
+			deleted.Store(true)
+			_ = json.NewEncoder(w).Encode(client.DeletedResponse{Deleted: true})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(client.ErrorResponse{Code: "not_found", Message: "not found"})
@@ -390,10 +400,116 @@ resource "islet_sandbox" "bad" {
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProviderFactories(t),
+		CheckDestroy: func(_ *terraform.State) error {
+			if got := deleteCount.Load(); got != 1 {
+				return fmt.Errorf("expected failed sandbox to be persisted in state and deleted on destroy (DELETE count = 1), got %d", got)
+			}
+			return nil
+		},
 		Steps: []resource.TestStep{
 			{
 				Config:      cfg,
 				ExpectError: regexp.MustCompile(`image_pull_failed.*manifest unknown`),
+			},
+		},
+	})
+}
+
+func TestAccSandboxPostCreatePortFailurePersistsState(t *testing.T) {
+	now := time.Now().UTC()
+	var deleteCount atomic.Int64
+	var deleted atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(client.Sandbox{
+				ID:        "00000000-0000-0000-0b01-000000000002",
+				VPCID:     "00000000-0000-0000-0a01-000000000001",
+				VPCName:   "default",
+				Slug:      "port-fail-sb",
+				Status:    "running",
+				Mode:      "persistent",
+				OCIImage:  "alpine:3.20",
+				VCPU:      1,
+				RAMMB:     256,
+				DiskMB:    1024,
+				CreatedAt: now,
+				UpdatedAt: now,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes/port-fail-sb/ports":
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(client.ErrorResponse{Code: "internal_error", Message: "port exposure failed"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/port-fail-sb":
+			if deleted.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(client.ErrorResponse{Code: "not_found", Message: "not found"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.Sandbox{
+				ID:        "00000000-0000-0000-0b01-000000000002",
+				VPCID:     "00000000-0000-0000-0a01-000000000001",
+				VPCName:   "default",
+				Slug:      "port-fail-sb",
+				Status:    "running",
+				Mode:      "persistent",
+				OCIImage:  "alpine:3.20",
+				VCPU:      1,
+				RAMMB:     256,
+				DiskMB:    1024,
+				CreatedAt: now,
+				UpdatedAt: now,
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sandboxes/port-fail-sb":
+			deleteCount.Add(1)
+			deleted.Store(true)
+			_ = json.NewEncoder(w).Encode(client.DeletedResponse{Deleted: true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(client.ErrorResponse{Code: "not_found", Message: "not found"})
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	cfg := fmt.Sprintf(`
+terraform {
+  required_providers {
+    islet = {
+      source = "registry.opentofu.org/yumyudai/islet"
+    }
+  }
+}
+
+provider "islet" {
+  api_url = %q
+  api_key = "test-key"
+}
+
+resource "islet_sandbox" "bad" {
+  slug      = "port-fail-sb"
+  oci_image = "alpine:3.20"
+  vcpu      = 1
+  ram_mb    = 256
+  disk_mb   = 1024
+  ports = [
+    { port = 8080, is_primary = true },
+  ]
+}
+`, ts.URL)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories(t),
+		CheckDestroy: func(_ *terraform.State) error {
+			if got := deleteCount.Load(); got != 1 {
+				return fmt.Errorf("expected sandbox after port exposure failure to be persisted in state and deleted on destroy (DELETE count = 1), got %d", got)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:      cfg,
+				ExpectError: regexp.MustCompile(`port exposure failed`),
 			},
 		},
 	})
@@ -487,6 +603,55 @@ resource "islet_sandbox" "bad" {
   create_timeout = "0s"
 }`,
 			want: regexp.MustCompile(`(?i)positive.*duration`),
+		},
+		{
+			name: "warm_idle_timeout_sec_zero",
+			body: `
+resource "islet_sandbox" "bad" {
+  oci_image             = "alpine:3.20"
+  vcpu                  = 1
+  ram_mb                = 256
+  disk_mb               = 1024
+  warm_idle_timeout_sec = 0
+}`,
+			want: regexp.MustCompile(`(?i)warm_idle_timeout_sec.*at least 1`),
+		},
+		{
+			name: "bandwidth_up_mbps_zero",
+			body: `
+resource "islet_sandbox" "bad" {
+  oci_image         = "alpine:3.20"
+  vcpu              = 1
+  ram_mb            = 256
+  disk_mb           = 1024
+  bandwidth_up_mbps = 0
+}`,
+			want: regexp.MustCompile(`(?i)bandwidth_up_mbps.*between 1 and 500`),
+		},
+		{
+			name: "bandwidth_down_mbps_zero",
+			body: `
+resource "islet_sandbox" "bad" {
+  oci_image           = "alpine:3.20"
+  vcpu                = 1
+  ram_mb              = 256
+  disk_mb             = 1024
+  bandwidth_down_mbps = 0
+}`,
+			want: regexp.MustCompile(`(?i)bandwidth_down_mbps.*between 1 and 500`),
+		},
+		{
+			name: "nested_containers_scratch_zero",
+			body: `
+resource "islet_sandbox" "bad" {
+  oci_image            = "alpine:3.20"
+  vcpu                 = 1
+  ram_mb               = 256
+  disk_mb              = 1024
+  nested_containers    = true
+  container_scratch_mb = 0
+}`,
+			want: regexp.MustCompile(`(?i)container_scratch_mb.*at least.*1.*nested_containers`),
 		},
 	}
 
