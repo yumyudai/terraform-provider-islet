@@ -141,6 +141,9 @@ func (p *IsletProvider) Resources(_ context.Context) []func() resource.Resource 
 		NewVPCResource,
 		NewFirewallRuleResource,
 		NewVPCRouteResource,
+		NewSandboxResource,
+		NewWorkspaceResource,
+		NewSecretResource,
 	}
 }
 
