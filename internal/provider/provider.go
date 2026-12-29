@@ -144,11 +144,19 @@ func (p *IsletProvider) Resources(_ context.Context) []func() resource.Resource 
 		NewSandboxResource,
 		NewWorkspaceResource,
 		NewSecretResource,
+		NewExecResource,
+		NewWorkspaceFileResource,
+		NewSandboxFileResource,
 	}
 }
 
 func (p *IsletProvider) DataSources(_ context.Context) []func() datasource.DataSource {
-	return nil
+	return []func() datasource.DataSource{
+		NewVPCDataSource,
+		NewSandboxDataSource,
+		NewWorkspaceDataSource,
+		NewSecretDataSource,
+	}
 }
 
 func resolveStringConfig(attr types.String, envKey, fallback string) string {
