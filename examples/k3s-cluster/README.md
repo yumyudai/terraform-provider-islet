@@ -8,7 +8,7 @@ Composes `islet_vpc`, `islet_firewall_rule`, `islet_secret`, `islet_sandbox` (`n
 
 ### Mode A (default, `enable_vpn_router = false`)
 
-- Creates an isolated VPC, intra-VPC allow rule, optional outbound rule (`allow_public_egress = true`), a generated `K3S_TOKEN` stored in `islet_secret.k3s_token`, 1 control-plane sandbox (`tags = ["k8s", "cp"]`), and `var.workers` worker sandboxes (`tags = ["k8s", "worker"]`) joining `https://<cp_slug>.internal:6443`.
+- Creates an isolated VPC, intra-VPC allow rule, optional outbound rule (`allow_public_egress = true`), a generated `K3S_TOKEN` stored in `islet_secret.k3s_token` (secret names are unique per user account via `UNIQUE (user_id, name)`, so this example assumes one cluster per account unless customized), 1 control-plane sandbox (`tags = ["k8s", "cp"]`), and `var.workers` worker sandboxes (`tags = ["k8s", "worker"]`) joining `https://<cp_slug>.internal:6443`.
 - Waits until `1 + var.workers` nodes report `Ready` using `islet_exec.wait_ready` (`retry_until_exit_zero = true`).
 - Optionally runs `var.bootstrap_command` (for example installing Cilium or Helm charts) inside the control-plane sandbox.
 - Reads `/etc/rancher/k3s/k3s.yaml` with `islet_exec.kubeconfig` (`sensitive_output = true`) and writes `var.kubeconfig_path` via `local_sensitive_file` using `sensitive_stdout` so cluster admin credentials never echo in plan/apply logs.

@@ -150,8 +150,8 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:            true,
 				MarkdownDescription: "Unique slug for the sandbox. Auto-generated when omitted. Changing this forces a new resource to be created.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
 					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"vpc": schema.StringAttribute{
@@ -188,7 +188,7 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:            true,
 				MarkdownDescription: "Resolved OCI image digest reported by the runtime.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.UseNonNullStateForUnknown(),
 				},
 			},
 			"registry_credential_id": schema.StringAttribute{
@@ -268,8 +268,8 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					int64validator.AtLeast(1),
 				},
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplace(),
 					int64planmodifier.UseStateForUnknown(),
+					int64planmodifier.RequiresReplace(),
 				},
 			},
 			"vcpu": schema.Int64Attribute{
@@ -310,8 +310,8 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					int64validator.Between(1, 500),
 				},
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplace(),
 					int64planmodifier.UseStateForUnknown(),
+					int64planmodifier.RequiresReplace(),
 				},
 			},
 			"bandwidth_down_mbps": schema.Int64Attribute{
@@ -322,8 +322,8 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					int64validator.Between(1, 500),
 				},
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplace(),
 					int64planmodifier.UseStateForUnknown(),
+					int64planmodifier.RequiresReplace(),
 				},
 			},
 			"nested_containers": schema.BoolAttribute{
@@ -343,8 +343,8 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					int64validator.Between(0, 102400),
 				},
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplace(),
 					int64planmodifier.UseStateForUnknown(),
+					int64planmodifier.RequiresReplace(),
 				},
 			},
 			"workspaces": schema.ListNestedAttribute{
@@ -458,14 +458,14 @@ func (r *sandboxResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:            true,
 				MarkdownDescription: "Private IPv4 address assigned to the sandbox inside its VPC.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.UseNonNullStateForUnknown(),
 				},
 			},
 			"internal_ipv6": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Private IPv6 address assigned to the sandbox, when available.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.UseNonNullStateForUnknown(),
 				},
 			},
 			"created_at": schema.StringAttribute{

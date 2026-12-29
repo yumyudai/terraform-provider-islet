@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type openAPISpec struct {
@@ -492,5 +494,71 @@ func TestClientPaginationUploadAndEmptyTags(t *testing.T) {
 	}
 	if tagsBody != `{"tags":[]}` {
 		t.Fatalf("expected empty tags JSON array, got %s", tagsBody)
+	}
+}
+
+func TestExecHTTPTimeoutAndPerRequestTimeout(t *testing.T) {
+	cases := []struct {
+		name      string
+		timeoutMS int64
+		want      time.Duration
+	}{
+		{name: "zero_uses_default", timeoutMS: 0, want: defaultHTTPTimeout},
+		{name: "short_uses_default", timeoutMS: 5000, want: defaultHTTPTimeout},
+		{name: "long_adds_buffer", timeoutMS: 300000, want: 330 * time.Second},
+		{name: "overflow_caps_cleanly", timeoutMS: math.MaxInt64, want: maxExecHTTPTimeout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := execHTTPTimeout(tc.timeoutMS); got != tc.want {
+				t.Fatalf("execHTTPTimeout(%d) = %v, want %v", tc.timeoutMS, got, tc.want)
+			}
+		})
+	}
+
+	c, err := New("http://example.test", "k", "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if c.httpClient.Timeout != 0 {
+		t.Fatalf("httpClient.Timeout = %v, want 0 (per-request timeout only)", c.httpClient.Timeout)
+	}
+
+	var gotDeadline time.Time
+	var hasDeadline bool
+	c.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotDeadline, hasDeadline = r.Context().Deadline()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"exit_code":0}`)),
+		}, nil
+	})
+	if _, err := c.ExecSandbox(context.Background(), "sb-1", ExecRequest{Cmd: []string{"true"}, TimeoutMS: 300000}); err != nil {
+		t.Fatalf("ExecSandbox: %v", err)
+	}
+	if !hasDeadline {
+		t.Fatal("expected ExecSandbox request context to have a deadline")
+	}
+	if rem := time.Until(gotDeadline); rem < 320*time.Second || rem > 335*time.Second {
+		t.Fatalf("ExecSandbox remaining deadline = %v, want ~330s", rem)
+	}
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(250 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer slowSrv.Close()
+
+	slowClient, err := New(slowSrv.URL, "k", "")
+	if err != nil {
+		t.Fatalf("New slowClient: %v", err)
+	}
+	err = slowClient.doRaw(context.Background(), 40*time.Millisecond, http.MethodGet, "/slow", nil, nil, "", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded from custom per-request timeout, got %v", err)
 	}
 }

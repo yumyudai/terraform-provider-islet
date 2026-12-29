@@ -193,6 +193,17 @@ resource "islet_workspace_file" "bad" {
 			want: regexp.MustCompile(`(?i)end with '/'|invalid`),
 		},
 		{
+			name: "trailing_slash_with_space",
+			cfg: fmt.Sprintf(`
+resource "islet_workspace_file" "bad" {
+  workspace_id = %q
+  path         = "etc/ "
+  content      = "nope"
+}
+`, ws.ID),
+			want: regexp.MustCompile(`(?i)end with '/'|invalid`),
+		},
+		{
 			name: "root_path",
 			cfg: fmt.Sprintf(`
 resource "islet_workspace_file" "bad" {

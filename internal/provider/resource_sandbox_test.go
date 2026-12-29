@@ -669,3 +669,131 @@ resource "islet_sandbox" "bad" {
 		})
 	}
 }
+
+func TestAccSandboxNullComputedTransitionsToNonNull(t *testing.T) {
+	now := time.Now().UTC()
+	var populated atomic.Bool
+	var tags []string
+	var seq atomic.Int64
+
+	curSandbox := func(slug, id string, vcpu int) client.Sandbox {
+		sb := client.Sandbox{
+			ID:                 id,
+			VPCID:              "00000000-0000-0000-0a01-000000000001",
+			VPCName:            "default",
+			Slug:               slug,
+			Status:             "running",
+			Mode:               "persistent",
+			OCIImage:           "alpine:3.20",
+			VCPU:               vcpu,
+			RAMMB:              256,
+			DiskMB:             1024,
+			WarmIdleTimeoutSec: 300,
+			BandwidthUpMbps:    100,
+			BandwidthDownMbps:  100,
+			InternalIP:         "198.18.0.10",
+			Tags:               tags,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if populated.Load() {
+			sb.OCIDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			sb.InternalIPv6 = "fd00:18::10"
+		}
+		return sb
+	}
+
+	var curSlug, curID string
+	var curVCPU int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sandboxes":
+			var req client.CreateSandboxRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			n := seq.Add(1)
+			curSlug = fmt.Sprintf("auto-%d", n)
+			curID = fmt.Sprintf("00000000-0000-0000-0b02-%012d", n)
+			curVCPU = req.VCPU
+			tags = req.Tags
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(curSandbox(curSlug, curID, curVCPU))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/sandboxes/"+curSlug+"/tags":
+			var req client.UpdateSandboxTagsRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			tags = req.Tags
+			populated.Store(true)
+			_ = json.NewEncoder(w).Encode(curSandbox(curSlug, curID, curVCPU))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/"+curSlug:
+			_ = json.NewEncoder(w).Encode(curSandbox(curSlug, curID, curVCPU))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sandboxes/"+curSlug:
+			_ = json.NewEncoder(w).Encode(client.DeletedResponse{Deleted: true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(client.ErrorResponse{Code: "not_found", Message: "not found"})
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	cfg := func(vcpu int, tagList string) string {
+		return fmt.Sprintf(`
+terraform {
+  required_providers {
+    islet = {
+      source = "registry.opentofu.org/yumyudai/islet"
+    }
+  }
+}
+
+provider "islet" {
+  api_url = %q
+  api_key = "test-key"
+}
+
+resource "islet_sandbox" "sb" {
+  oci_image = "alpine:3.20"
+  vcpu      = %d
+  ram_mb    = 256
+  disk_mb   = 1024
+  tags      = %s
+}
+`, ts.URL, vcpu, tagList)
+	}
+
+	var initialID string
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories(t),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(1, `["a"]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("islet_sandbox.sb", "oci_digest"),
+					resource.TestCheckNoResourceAttr("islet_sandbox.sb", "internal_ipv6"),
+					resource.TestCheckResourceAttr("islet_sandbox.sb", "slug", "auto-1"),
+					func(s *terraform.State) error {
+						initialID = s.RootModule().Resources["islet_sandbox.sb"].Primary.ID
+						return nil
+					},
+				),
+			},
+			// Updating tags in place transitions oci_digest and internal_ipv6 from null to non-null cleanly.
+			{
+				Config: cfg(1, `["a", "b"]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr("islet_sandbox.sb", "id", &initialID),
+					resource.TestCheckResourceAttr("islet_sandbox.sb", "slug", "auto-1"),
+					resource.TestCheckResourceAttr("islet_sandbox.sb", "oci_digest", "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+					resource.TestCheckResourceAttr("islet_sandbox.sb", "internal_ipv6", "fd00:18::10"),
+				),
+			},
+			// Replacing via vcpu change with omitted slug produces a fresh auto-generated slug.
+			{
+				Config: cfg(2, `["a", "b"]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("islet_sandbox.sb", "vcpu", "2"),
+					resource.TestCheckResourceAttr("islet_sandbox.sb", "slug", "auto-2"),
+				),
+			},
+		},
+	})
+}

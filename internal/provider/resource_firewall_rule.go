@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -496,10 +497,12 @@ func (v firewallEndpointValidator) ValidateObject(_ context.Context, req validat
 	}
 }
 
+var canonicalPortSpecRe = regexp.MustCompile(`^[1-9][0-9]*(-[1-9][0-9]*)?$`)
+
 type portSpecValidator struct{}
 
 func (v portSpecValidator) Description(_ context.Context) string {
-	return "port must be a single port (1-65535) or inclusive range start-end"
+	return "port must be a canonical single port (1-65535) or inclusive range start-end with start < end"
 }
 
 func (v portSpecValidator) MarkdownDescription(ctx context.Context) string {
@@ -511,14 +514,22 @@ func (v portSpecValidator) ValidateString(_ context.Context, req validator.Strin
 		return
 	}
 	raw := req.ConfigValue.ValueString()
+	if !canonicalPortSpecRe.MatchString(raw) {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid port specification",
+			fmt.Sprintf("Expected canonical port (1-65535) or range start-end with 1 <= start < end <= 65535 (no leading zeros or '+'), got %q.", raw),
+		)
+		return
+	}
 	if startStr, endStr, ok := strings.Cut(raw, "-"); ok {
 		start, err1 := strconv.Atoi(startStr)
 		end, err2 := strconv.Atoi(endStr)
-		if err1 != nil || err2 != nil || start < 1 || end > 65535 || start > end {
+		if err1 != nil || err2 != nil || start < 1 || end > 65535 || start >= end {
 			resp.Diagnostics.AddAttributeError(
 				req.Path,
 				"Invalid port range",
-				fmt.Sprintf("Expected port range start-end with 1 <= start <= end <= 65535, got %q.", raw),
+				fmt.Sprintf("Expected port range start-end with 1 <= start < end <= 65535, got %q.", raw),
 			)
 		}
 		return

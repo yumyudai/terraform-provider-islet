@@ -16,7 +16,8 @@ import (
 )
 
 func TestLiveEndToEndStack(t *testing.T) {
-	if os.Getenv("TF_ACC") == "" || os.Getenv("ISLET_API_KEY") == "" {
+	apiKey := strings.TrimSpace(os.Getenv("ISLET_API_KEY"))
+	if os.Getenv("TF_ACC") == "" || apiKey == "" {
 		t.Skip("skipping live acceptance test: set TF_ACC=1 and ISLET_API_KEY to run against a real islet.sh API")
 	}
 
@@ -33,7 +34,6 @@ func TestLiveEndToEndStack(t *testing.T) {
 	if apiURL == "" {
 		apiURL = defaultAPIURL
 	}
-	apiKey := strings.TrimSpace(os.Getenv("ISLET_API_KEY"))
 	caCert := strings.TrimSpace(os.Getenv("ISLET_CA_CERT"))
 
 	liveClient, err := client.New(apiURL, apiKey, caCert)

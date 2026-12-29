@@ -347,3 +347,58 @@ resource "islet_firewall_rule" "bad" {
 		})
 	}
 }
+
+func TestAccFirewallRulePortValidation(t *testing.T) {
+	srv := testmock.NewServer(t)
+	base := testProviderConfig(srv)
+
+	cases := []struct {
+		name string
+		port string
+		want *regexp.Regexp
+	}{
+		{
+			name: "leading_plus",
+			port: "+80",
+			want: regexp.MustCompile(`(?i)canonical port`),
+		},
+		{
+			name: "leading_zero",
+			port: "080",
+			want: regexp.MustCompile(`(?i)canonical port`),
+		},
+		{
+			name: "degenerate_range",
+			port: "80-80",
+			want: regexp.MustCompile(`(?i)start < end`),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: testProviderFactories(t),
+				Steps: []resource.TestStep{
+					{
+						Config: base + fmt.Sprintf(`
+resource "islet_firewall_rule" "bad" {
+  vpc      = "default"
+  priority = 100
+  action   = "allow"
+  protocol = "tcp"
+  ports    = [%q]
+  source = {
+    self = true
+  }
+  destination = {
+    public = true
+  }
+}
+`, tc.port),
+						ExpectError: tc.want,
+					},
+				},
+			})
+		})
+	}
+}

@@ -20,10 +20,12 @@ import (
 )
 
 const (
-	defaultHTTPTimeout = 120 * time.Second
-	maxResponseBytes   = 16 << 20 // 16 MiB cap on JSON response bodies
-	maxErrorBytes      = 1 << 20  // 1 MiB cap on error response bodies
-	defaultPageLimit   = 100
+	defaultHTTPTimeout    = 120 * time.Second
+	execHTTPTimeoutBuffer = 30 * time.Second
+	maxExecHTTPTimeout    = 24 * time.Hour
+	maxResponseBytes      = 16 << 20 // 16 MiB cap on JSON response bodies
+	maxErrorBytes         = 1 << 20  // 1 MiB cap on error response bodies
+	defaultPageLimit      = 100
 )
 
 // Client is a stdlib net/http client for the islet.sh public /v1 REST API.
@@ -74,7 +76,7 @@ func New(baseURL, apiKey, caCertPath string) (*Client, error) {
 	}
 
 	httpClient := &http.Client{
-		Timeout:   defaultHTTPTimeout,
+		Timeout:   0,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
@@ -153,7 +155,26 @@ func clientEndpoints() []endpointSpec {
 	}
 }
 
+func execHTTPTimeout(timeoutMS int64) time.Duration {
+	if timeoutMS <= 0 {
+		return defaultHTTPTimeout
+	}
+	maxMS := (int64(maxExecHTTPTimeout) - int64(execHTTPTimeoutBuffer)) / int64(time.Millisecond)
+	if timeoutMS >= maxMS {
+		return maxExecHTTPTimeout
+	}
+	d := time.Duration(timeoutMS)*time.Millisecond + execHTTPTimeoutBuffer
+	if d < defaultHTTPTimeout {
+		return defaultHTTPTimeout
+	}
+	return d
+}
+
 func (c *Client) doJSON(ctx context.Context, method, reqPath string, query url.Values, in, out any) error {
+	return c.doJSONWithTimeout(ctx, defaultHTTPTimeout, method, reqPath, query, in, out)
+}
+
+func (c *Client) doJSONWithTimeout(ctx context.Context, timeout time.Duration, method, reqPath string, query url.Values, in, out any) error {
 	var body io.Reader
 	contentType := ""
 	if in != nil {
@@ -164,10 +185,16 @@ func (c *Client) doJSON(ctx context.Context, method, reqPath string, query url.V
 		body = bytes.NewReader(raw)
 		contentType = "application/json"
 	}
-	return c.doRaw(ctx, method, reqPath, query, body, contentType, out)
+	return c.doRaw(ctx, timeout, method, reqPath, query, body, contentType, out)
 }
 
-func (c *Client) doRaw(ctx context.Context, method, reqPath string, query url.Values, body io.Reader, contentType string, out any) error {
+func (c *Client) doRaw(ctx context.Context, timeout time.Duration, method, reqPath string, query url.Values, body io.Reader, contentType string, out any) error {
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	target := c.baseURL + reqPath
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -476,7 +503,7 @@ func (c *Client) UploadWorkspaceFile(ctx context.Context, workspaceID, relPath s
 	q := url.Values{}
 	q.Set("path", relPath)
 	p := "/v1/workspaces/" + url.PathEscape(workspaceID) + "/files/upload"
-	return c.doRaw(ctx, http.MethodPut, p, q, bytes.NewReader(content), "application/octet-stream", nil)
+	return c.doRaw(ctx, defaultHTTPTimeout, http.MethodPut, p, q, bytes.NewReader(content), "application/octet-stream", nil)
 }
 
 // --- Secrets ---
@@ -523,7 +550,7 @@ func (c *Client) DeleteSecret(ctx context.Context, id string) error {
 func (c *Client) ExecSandbox(ctx context.Context, slug string, req ExecRequest) (*ExecResponse, error) {
 	var out ExecResponse
 	p := "/v1/sandboxes/" + url.PathEscape(slug) + "/exec"
-	if err := c.doJSON(ctx, http.MethodPost, p, nil, req, &out); err != nil {
+	if err := c.doJSONWithTimeout(ctx, execHTTPTimeout(req.TimeoutMS), http.MethodPost, p, nil, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -577,5 +604,5 @@ func (c *Client) CopyFileToSandbox(ctx context.Context, slug, absDstPath string,
 	q := url.Values{}
 	q.Set("path", dir)
 	p := "/v1/sandboxes/" + url.PathEscape(slug) + "/cp"
-	return c.doRaw(ctx, http.MethodPost, p, q, bytes.NewReader(buf.Bytes()), "application/x-tar", nil)
+	return c.doRaw(ctx, defaultHTTPTimeout, http.MethodPost, p, q, bytes.NewReader(buf.Bytes()), "application/x-tar", nil)
 }

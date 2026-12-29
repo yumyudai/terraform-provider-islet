@@ -38,7 +38,7 @@ Provider attributes may be set in the `provider "islet"` block or via environmen
 
 | Type | Importable | Notes |
 | :--- | :--- | :--- |
-| `islet_vpc` | `tofu import` (`<vpc_id>`) | Isolated per-user `/24` VPC. |
+| `islet_vpc` | `tofu import` (`<vpc_name_or_id>`) | Isolated per-user `/24` VPC. |
 | `islet_firewall_rule` | `tofu import` (`<vpc>/<rule_id>`) | Prioritized tag-aware L3/L4 firewall rule (canonical IPv4 CIDRs). |
 | `islet_vpc_route` | `tofu import` (`<vpc>/<route_id>`) | Custom policy route forwarding to a next-hop sandbox. |
 | `islet_sandbox` | `tofu import` (`<slug>`) | MicroVM sandbox; `tags`, `secret_ids`, and `ports` update in place. |
@@ -105,7 +105,7 @@ Update `internal/client/` and affected `internal/provider/` schemas if the parit
 
 1. Create the public GitHub repository `yumyudai/terraform-provider-islet` and push `main`.
 2. Generate a dedicated GPG signing key for provider releases and store `GPG_PRIVATE_KEY` and `PASSPHRASE` as GitHub Actions repository secrets.
-3. Push the initial release tag `v0.1.0` so the release workflow publishes multi-arch binaries, `SHA256SUMS`, `SHA256SUMS.sig`, and `terraform-registry-manifest.json`.
+3. Push the initial release tag `v0.1.0` so the release workflow publishes multi-arch binaries, `SHA256SUMS`, `SHA256SUMS.sig`, and `terraform-provider-islet_<version>_manifest.json`.
 4. Open a one-time PR to `opentofu/registry` adding `providers/y/yumyudai/islet.json` with the public GPG key. Subsequent `v*` tags sync automatically.
 
 ## License

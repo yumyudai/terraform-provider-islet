@@ -235,13 +235,14 @@ func (r *workspaceFileResource) Delete(_ context.Context, _ resource.DeleteReque
 }
 
 func validateWorkspaceFilePath(raw string) error {
-	if strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, 0) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(raw, 0) {
 		return fmt.Errorf("workspace file path must not be empty or contain NUL bytes")
 	}
-	if strings.HasSuffix(raw, "/") {
+	if strings.HasSuffix(trimmed, "/") {
 		return fmt.Errorf("workspace file path %q must not end with '/'", raw)
 	}
-	for _, seg := range strings.Split(raw, "/") {
+	for _, seg := range strings.Split(trimmed, "/") {
 		if seg == ".." {
 			return fmt.Errorf("workspace file path %q must not contain '..' traversal segments", raw)
 		}

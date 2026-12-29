@@ -40,7 +40,7 @@ variable "k3s_snapshotter" {
 }
 
 variable "k3s_server_extra_args" {
-  description = "Additional flags appended to the k3s server command (for example ['--tls-san=<cp_internal_ip>', '--disable=traefik'])."
+  description = "Additional flags appended to the k3s server command (for example ['--tls-san=<cp_slug>.internal', '--disable=traefik'])."
   type        = list(string)
   default     = []
 }
