@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Test (race)
+        run: TF_ACC_TERRAFORM_PATH="$(command -v tofu)" go test -race -count=1 ./...
+
+      - name: Verify generated docs
+        run: |
+          go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0 generate --provider-name islet
+          git diff --exit-code docs/
+          test -z "$(git status --porcelain docs/)"
+
+      - name: Check example formatting
+        run: tofu fmt -check -recursive examples/
+
+      - name: Validate examples with local filesystem mirror
+        run: |
+          set -euo pipefail
+          mirror_dir="${RUNNER_TEMP}/islet-mirror"
+          os_name="$(go env GOOS)"
+          arch_name="$(go env GOARCH)"
+          provider_dir="${mirror_dir}/registry.opentofu.org/yumyudai/islet/0.0.1/${os_name}_${arch_name}"
+          mkdir -p "${provider_dir}"
+          CGO_ENABLED=0 go build -trimpath -o "${provider_dir}/terraform-provider-islet_v0.0.1" .
+
+          cli_cfg="${RUNNER_TEMP}/ci.tofurc"
+          cat > "${cli_cfg}" <<EOF
+          provider_installation {
+            filesystem_mirror {
+              path    = "${mirror_dir}"
+              include = ["registry.opentofu.org/yumyudai/islet"]
+            }
+            direct {
+              exclude = ["registry.opentofu.org/yumyudai/islet"]
+            }
+          }
+          EOF
+
+          for dir in examples/basic-vpc-sandbox examples/k3s-cluster; do
+            TF_CLI_CONFIG_FILE="${cli_cfg}" tofu -chdir="${dir}" init -backend=false -input=false
+            TF_CLI_CONFIG_FILE="${cli_cfg}" tofu -chdir="${dir}" validate
+          done
