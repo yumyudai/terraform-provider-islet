@@ -61,14 +61,24 @@ func (e *APIError) IsNotFound() bool {
 }
 
 type scrubbedError struct {
-	msg     string
-	causes  []error
-	timeout bool
+	msg    string
+	causes []error
 }
 
 func (e *scrubbedError) Error() string   { return e.msg }
 func (e *scrubbedError) Unwrap() []error { return e.causes }
-func (e *scrubbedError) Timeout() bool   { return e.timeout }
+
+// scrubbedNetError preserves the net.Error interface only when the original error matched net.Error.
+type scrubbedNetError struct {
+	scrubbedError
+	timeout   bool
+	temporary bool
+}
+
+func (e *scrubbedNetError) Timeout() bool { return e.timeout }
+
+// Deprecated: mirrors net.Error.Temporary from the wrapped network error.
+func (e *scrubbedNetError) Temporary() bool { return e.temporary }
 
 func scrubAPIError(e *APIError, secret string) *APIError {
 	if e == nil || secret == "" {
@@ -137,11 +147,17 @@ func scrubError(err error, secret string) error {
 	if !errorChainContains(err, secret) {
 		return err
 	}
-	var netErr net.Error
-	timeout := errors.As(err, &netErr) && netErr.Timeout()
-	return &scrubbedError{
-		msg:     ScrubSecret(err.Error(), secret),
-		causes:  safeSentinels(err),
-		timeout: timeout,
+	base := scrubbedError{
+		msg:    ScrubSecret(err.Error(), secret),
+		causes: safeSentinels(err),
 	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &scrubbedNetError{
+			scrubbedError: base,
+			timeout:       netErr.Timeout(),
+			temporary:     netErr.Temporary(),
+		}
+	}
+	return &base
 }

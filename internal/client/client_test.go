@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -186,6 +187,14 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+type testTimeoutError struct {
+	msg string
+}
+
+func (e testTimeoutError) Error() string { return e.msg }
+func (e testTimeoutError) Timeout() bool { return true }
+func (e testTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
 func TestClientAuthCustomCAAndErrorScrubbing(t *testing.T) {
 	const secretKey = "islet_sk_super_secret_test_value_12345"
 
@@ -290,6 +299,41 @@ func TestClientAuthCustomCAAndErrorScrubbing(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected errors.Is(err, context.Canceled) to remain true for %v", err)
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || netErr.Timeout() {
+		t.Fatalf("expected non-timeout net.Error for wrapped url.Error, got ok=%v err=%v", errors.As(err, &netErr), err)
+	}
+
+	// Transport timeout error embedding API key must scrub key and preserve net.Error.Timeout().
+	c.httpClient.Transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return nil, &url.Error{
+			Op:  "Get",
+			URL: "https://example.test/v1/vpcs?token=" + secretKey,
+			Err: testTimeoutError{msg: "i/o timeout for " + secretKey},
+		}
+	})
+	_, err = c.ListVPCs(context.Background())
+	if err == nil {
+		t.Fatal("expected timeout transport error")
+	}
+	if strings.Contains(err.Error(), secretKey) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("timeout error scrubbing failed: %q", err.Error())
+	}
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected errors.As(err, &netErr) && netErr.Timeout() for %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected errors.Is(err, context.DeadlineExceeded) to remain true for %v", err)
+	}
+
+	// Non-net.Error scrubbed error must NOT falsely match net.Error.
+	nonNetErr := scrubError(fmt.Errorf("non-network failure with %s", secretKey), secretKey)
+	if strings.Contains(nonNetErr.Error(), secretKey) || !strings.Contains(nonNetErr.Error(), "[REDACTED]") {
+		t.Fatalf("non-net error scrubbing failed: %q", nonNetErr.Error())
+	}
+	if errors.As(nonNetErr, &netErr) {
+		t.Fatalf("non-net.Error must not match net.Error after scrubbing: %T %v", nonNetErr, nonNetErr)
 	}
 
 	// ScrubSecret direct tests.
