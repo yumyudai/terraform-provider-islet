@@ -1,0 +1,9 @@
+.superpowers/
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+dist/
+/terraform-provider-islet
+/terraform-provider-islet_*
+coverage.out
