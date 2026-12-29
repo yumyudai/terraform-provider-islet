@@ -35,16 +35,7 @@ jobs:
       - name: Test (race)
         run: TF_ACC_TERRAFORM_PATH="$(command -v tofu)" go test -race -count=1 ./...
 
-      - name: Verify generated docs
-        run: |
-          go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0 generate --provider-name islet
-          git diff --exit-code docs/
-          test -z "$(git status --porcelain docs/)"
-
-      - name: Check example formatting
-        run: tofu fmt -check -recursive examples/
-
-      - name: Validate examples with local filesystem mirror
+      - name: Build local OpenTofu filesystem mirror
         run: |
           set -euo pipefail
           mirror_dir="${RUNNER_TEMP}/islet-mirror"
@@ -67,7 +58,40 @@ jobs:
           }
           EOF
 
-          for dir in examples/basic-vpc-sandbox examples/k3s-cluster; do
-            TF_CLI_CONFIG_FILE="${cli_cfg}" tofu -chdir="${dir}" init -backend=false -input=false
-            TF_CLI_CONFIG_FILE="${cli_cfg}" tofu -chdir="${dir}" validate
+      - name: Verify generated docs
+        run: |
+          set -euo pipefail
+          schema_dir="${RUNNER_TEMP}/islet-schema"
+          mkdir -p "${schema_dir}"
+          cat > "${schema_dir}/main.tf" <<'EOF'
+          terraform {
+            required_providers {
+              islet = {
+                source = "yumyudai/islet"
+              }
+            }
+          }
+          EOF
+          TF_CLI_CONFIG_FILE="${RUNNER_TEMP}/ci.tofurc" tofu -chdir="${schema_dir}" init -backend=false -input=false
+          TF_CLI_CONFIG_FILE="${RUNNER_TEMP}/ci.tofurc" tofu -chdir="${schema_dir}" providers schema -json > "${schema_dir}/raw-schema.json"
+          python3 -c '
+          import json, pathlib, sys
+          d = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          d["provider_schemas"] = {"islet": d["provider_schemas"]["registry.opentofu.org/yumyudai/islet"]}
+          pathlib.Path(sys.argv[2]).write_text(json.dumps(d))
+          ' "${schema_dir}/raw-schema.json" "${schema_dir}/schema.json"
+          go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0 generate --provider-name islet --providers-schema "${schema_dir}/schema.json"
+          git diff --exit-code docs/
+          test -z "$(git status --porcelain docs/)"
+
+      - name: Check example formatting
+        run: tofu fmt -check -recursive examples/
+
+      - name: Validate examples with local filesystem mirror
+        run: |
+          set -euo pipefail
+          for dir in examples/*/; do
+            dir="${dir%/}"
+            TF_CLI_CONFIG_FILE="${RUNNER_TEMP}/ci.tofurc" tofu -chdir="${dir}" init -backend=false -input=false
+            TF_CLI_CONFIG_FILE="${RUNNER_TEMP}/ci.tofurc" tofu -chdir="${dir}" validate
           done
