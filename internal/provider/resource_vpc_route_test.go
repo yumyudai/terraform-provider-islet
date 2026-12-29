@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -160,4 +161,46 @@ resource "islet_vpc_route" "by_uuid" {
 			},
 		},
 	})
+}
+
+func TestAccVPCRouteValidation(t *testing.T) {
+	srv := testmock.NewServer(t)
+	base := testProviderConfig(srv)
+
+	cases := []struct {
+		name string
+		cidr string
+		want *regexp.Regexp
+	}{
+		{
+			name: "non_canonical_destination_cidr",
+			cidr: "10.20.0.1/16",
+			want: regexp.MustCompile(`10\.20\.0\.0/16`),
+		},
+		{
+			name: "ipv6_destination_cidr",
+			cidr: "fd00::/48",
+			want: regexp.MustCompile(`(?i)IPv6.*not yet supported`),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: testProviderFactories(t),
+				Steps: []resource.TestStep{
+					{
+						Config: base + fmt.Sprintf(`
+resource "islet_vpc_route" "bad" {
+  vpc              = "default"
+  destination_cidr = %q
+  next_hop_sandbox = "router-1"
+}
+`, tc.cidr),
+						ExpectError: tc.want,
+					},
+				},
+			})
+		})
+	}
 }

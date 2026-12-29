@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"strconv"
 	"strings"
 
@@ -82,7 +81,7 @@ func firewallEndpointSchema(side string) schema.SingleNestedAttribute {
 			},
 			"cidr": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "Match an IPv4 or IPv6 CIDR prefix.",
+				MarkdownDescription: "Match a canonical IPv4 CIDR prefix (no host bits set; IPv6 is not yet supported by the API).",
 			},
 			"public": schema.BoolAttribute{
 				Optional:            true,
@@ -422,7 +421,18 @@ func (v firewallEndpointValidator) ValidateObject(_ context.Context, req validat
 
 	boolTrue := func(name string) bool {
 		a, ok := attrs[name].(types.Bool)
-		return ok && !a.IsNull() && !a.IsUnknown() && a.ValueBool()
+		if !ok || a.IsNull() || a.IsUnknown() {
+			return false
+		}
+		if !a.ValueBool() {
+			resp.Diagnostics.AddAttributeError(
+				req.Path.AtName(name),
+				"Unsupported false endpoint selector",
+				fmt.Sprintf("Omit `%s` instead of setting it to `false`; the islet.sh API does not support negated endpoint selectors.", name),
+			)
+			return false
+		}
+		return true
 	}
 	strNonEmpty := func(name string) (string, bool) {
 		a, ok := attrs[name].(types.String)
@@ -430,7 +440,15 @@ func (v firewallEndpointValidator) ValidateObject(_ context.Context, req validat
 			return "", false
 		}
 		s := a.ValueString()
-		return s, s != ""
+		if s == "" {
+			resp.Diagnostics.AddAttributeError(
+				req.Path.AtName(name),
+				"Empty firewall endpoint selector",
+				fmt.Sprintf("Omit `%s` instead of setting it to an empty string.", name),
+			)
+			return "", false
+		}
+		return s, true
 	}
 
 	hasSelf := boolTrue("self")
@@ -440,11 +458,11 @@ func (v firewallEndpointValidator) ValidateObject(_ context.Context, req validat
 	_, hasTag := strNonEmpty("tag")
 
 	if hasCIDR {
-		if _, err := netip.ParsePrefix(cidrVal); err != nil {
+		if err := validateCanonicalIPv4CIDR(cidrVal); err != nil {
 			resp.Diagnostics.AddAttributeError(
 				req.Path.AtName("cidr"),
 				"Invalid CIDR prefix",
-				fmt.Sprintf("Expected a valid IPv4 or IPv6 CIDR prefix, got %q: %s", cidrVal, err.Error()),
+				err.Error(),
 			)
 		}
 	}

@@ -281,6 +281,46 @@ func TestAccFirewallRuleValidation(t *testing.T) {
 			source: `{ self = true, public = true }`,
 			want:   regexp.MustCompile(`(?i)at most one`),
 		},
+		{
+			name:   "self_false",
+			source: `{ self = false }`,
+			want:   regexp.MustCompile(`(?i)omit.*self.*false`),
+		},
+		{
+			name:   "self_false_with_tag",
+			source: `{ self = false, tag = "k8s" }`,
+			want:   regexp.MustCompile(`(?i)omit.*self.*false`),
+		},
+		{
+			name:   "public_false",
+			source: `{ public = false }`,
+			want:   regexp.MustCompile(`(?i)omit.*public.*false`),
+		},
+		{
+			name:   "empty_sandbox",
+			source: `{ sandbox = "" }`,
+			want:   regexp.MustCompile(`(?i)omit.*sandbox.*empty`),
+		},
+		{
+			name:   "empty_cidr",
+			source: `{ cidr = "" }`,
+			want:   regexp.MustCompile(`(?i)omit.*cidr.*empty`),
+		},
+		{
+			name:   "empty_tag",
+			source: `{ tag = "" }`,
+			want:   regexp.MustCompile(`(?i)omit.*tag.*empty`),
+		},
+		{
+			name:   "non_canonical_cidr",
+			source: `{ cidr = "10.0.0.1/8" }`,
+			want:   regexp.MustCompile(`10\.0\.0\.0/8`),
+		},
+		{
+			name:   "ipv6_cidr",
+			source: `{ cidr = "fd00::/48" }`,
+			want:   regexp.MustCompile(`(?i)IPv6.*not yet supported`),
+		},
 	}
 
 	for _, tc := range cases {

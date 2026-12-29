@@ -83,7 +83,7 @@ func (r *vpcRouteResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			},
 			"destination_cidr": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Destination IPv4 or IPv6 CIDR prefix matched by this route.",
+				MarkdownDescription: "Destination canonical IPv4 CIDR prefix matched by this route (no host bits set; IPv6 is not yet supported by the API).",
 				Validators: []validator.String{
 					cidrValidator{},
 				},

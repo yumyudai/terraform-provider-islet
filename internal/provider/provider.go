@@ -220,10 +220,25 @@ func stringSliceToSet(ctx context.Context, values []string, prev types.Set) (typ
 	return types.SetValueFrom(ctx, types.StringType, values)
 }
 
+func validateCanonicalIPv4CIDR(raw string) error {
+	p, err := netip.ParsePrefix(raw)
+	if err != nil || !p.IsValid() {
+		return fmt.Errorf("expected a valid IPv4 CIDR prefix, got %q", raw)
+	}
+	if !p.Addr().Is4() {
+		return fmt.Errorf("expected an IPv4 CIDR prefix; IPv6 CIDR %q is not yet supported by the islet.sh API", raw)
+	}
+	masked := p.Masked()
+	if p != masked {
+		return fmt.Errorf("CIDR prefix %q has host bits set; use canonical form %q", raw, masked.String())
+	}
+	return nil
+}
+
 type cidrValidator struct{}
 
 func (v cidrValidator) Description(_ context.Context) string {
-	return "value must be a valid IPv4 or IPv6 CIDR prefix"
+	return "value must be a canonical IPv4 CIDR prefix (no host bits set)"
 }
 
 func (v cidrValidator) MarkdownDescription(ctx context.Context) string {
@@ -234,12 +249,11 @@ func (v cidrValidator) ValidateString(_ context.Context, req validator.StringReq
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	raw := req.ConfigValue.ValueString()
-	if _, err := netip.ParsePrefix(raw); err != nil {
+	if err := validateCanonicalIPv4CIDR(req.ConfigValue.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(
 			req.Path,
 			"Invalid CIDR prefix",
-			fmt.Sprintf("Expected a valid IPv4 or IPv6 CIDR prefix, got %q: %s", raw, err.Error()),
+			err.Error(),
 		)
 	}
 }
