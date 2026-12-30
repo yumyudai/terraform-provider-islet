@@ -101,13 +101,6 @@ go test -v ./internal/client -run TestClientMatchesOpenAPISpec
 
 Update `internal/client/` and affected `internal/provider/` schemas if the parity test reports added, removed, or changed paths/methods/fields.
 
-## OpenTofu Registry Onboarding Checklist
-
-1. Create the public GitHub repository `yumyudai/terraform-provider-islet` and push `main`.
-2. Generate a dedicated GPG signing key for provider releases and store `GPG_PRIVATE_KEY` and `PASSPHRASE` as GitHub Actions repository secrets.
-3. Push the initial release tag `v0.1.0` so the release workflow publishes multi-arch binaries, `SHA256SUMS`, `SHA256SUMS.sig`, and `terraform-provider-islet_<version>_manifest.json`.
-4. Open a one-time PR to `opentofu/registry` adding `providers/y/yumyudai/islet.json` with the public GPG key. Subsequent `v*` tags sync automatically.
-
 ## License
 
 [MIT](LICENSE)
